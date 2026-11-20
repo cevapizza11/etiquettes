@@ -1011,7 +1011,7 @@ a{color:var(--gold)}
     <div class="logo-icon">🐚</div>
     <div>
       <h1>La Marmite Bleue</h1>
-      <p>HACCP — Étiquettes DLC · <span style="opacity:.7">v.01/11/2026 18:55</span></p>
+      <p>HACCP — Étiquettes DLC · <span style="opacity:.7">v.20/11/2026 18:45</span></p>
     </div>
   </div>
   <div class="header-actions">
@@ -1240,11 +1240,13 @@ a{color:var(--gold)}
 
       <!-- ONGLET EMPLOYÉS -->
       <div class="settings-panel active" id="panel-employees">
+        <div id="lienPointeuse" style="font-size:13px;line-height:1.5;color:var(--text-2);margin-bottom:12px"></div>
         <div class="employee-list" id="employeeList"></div>
-        <div class="add-employee-row">
-          <input type="text" id="newEmployeeName" placeholder="Nom de l'employé…" onkeydown="if(event.key==='Enter') addEmployee()">
-          <button class="btn btn-primary" onclick="addEmployee()">+ Ajouter</button>
+        <div class="add-employee-row" id="rowRelierPointeuse" style="display:none">
+          <input type="password" id="pwdPointeuse" placeholder="Mot de passe du compte gérant" autocomplete="current-password" onkeydown="if(event.key==='Enter') relierPointeuse()">
+          <button class="btn btn-primary" onclick="relierPointeuse()">🔗 Relier</button>
         </div>
+        <div id="errPointeuse" style="color:var(--red);font-size:12.5px;min-height:16px;margin-top:6px"></div>
       </div>
 
       <!-- ONGLET IMPRIMANTE -->
@@ -1443,7 +1445,7 @@ async function loadConfig(){
     const snap = await CONFIG_REF.get();
     if(snap.exists){
       const d = snap.data();
-      if(d.employees && d.employees.length) appConfig.employees = d.employees;
+      // (la liste des équipiers vient de la Pointeuse, plus de la config)
       if(d.printer) appConfig.printer = d.printer;
       if(d.printerIP) appConfig.printerIP = d.printerIP;
       if(d.pin) appConfig.pin = d.pin;
@@ -1511,36 +1513,97 @@ function switchTab(tab){
   });
 }
 
+/* === ÉQUIPIERS : liste reprise de la Pointeuse (20/11/2026) ===
+   La liste « Préparé par » = Thomas (toujours présent) + les équipiers ACTIFS de la Pointeuse.
+   On ne la modifie plus ici : on ajoute / désactive un équipier dans la Pointeuse → Admin → Équipiers.
+   Lecture seule : rien n'est jamais écrit dans la base de la Pointeuse.
+   L'appareil doit être relié une fois à la Pointeuse (même compte gérant). Sans liaison ou sans internet,
+   la dernière liste reçue est gardée sur l'appareil. */
+const EMPLOYE_PERMANENT = "Thomas";
+const POINTEUSE_CONFIG = {
+  apiKey: "AIzaSyBZ03rRzX8DL5Xgqn7U1p8PfiL83Zqtmvc",
+  authDomain: "pointagemarmitebleue.firebaseapp.com",
+  projectId: "pointagemarmitebleue",
+  storageBucket: "pointagemarmitebleue.firebasestorage.app",
+  messagingSenderId: "483578019330",
+  appId: "1:483578019330:web:f15b69bfd7d652b773711b"
+};
+const CLE_CACHE_EQUIPIERS = "etq_equipiers_pointeuse";
+let appPointeuse = null, pointeuseReliee = false, ecouteEquipiers = null, majPointeuse = "";
+function listeAvecThomas(noms){
+  const autres = (noms||[]).filter(n => n && n.trim().toLowerCase() !== EMPLOYE_PERMANENT.toLowerCase());
+  return [EMPLOYE_PERMANENT, ...autres];
+}
+function appliquerEquipiers(noms, source){
+  appConfig.employees = listeAvecThomas(noms);
+  majPointeuse = source || "";
+  populateEmployeeSelects();
+}
+// Au démarrage : dernière liste reçue de la Pointeuse (si elle existe), sinon Thomas seul
+(function(){
+  try{
+    const c = JSON.parse(localStorage.getItem(CLE_CACHE_EQUIPIERS) || "null");
+    if(c && Array.isArray(c.noms)){ appConfig.employees = listeAvecThomas(c.noms); majPointeuse = "copie du " + c.date; }
+    else appConfig.employees = [EMPLOYE_PERMANENT];
+  }catch(e){ appConfig.employees = [EMPLOYE_PERMANENT]; }
+})();
+try{
+  appPointeuse = firebase.initializeApp(POINTEUSE_CONFIG, "pointeuse");
+  appPointeuse.auth().onAuthStateChanged(user => {
+    pointeuseReliee = !!(user && !user.isAnonymous && user.email === EMAIL_ACTIVATION);
+    if(ecouteEquipiers){ ecouteEquipiers(); ecouteEquipiers = null; }
+    if(pointeuseReliee){
+      ecouteEquipiers = appPointeuse.firestore().collection("employees").where("active","==",true)
+        .onSnapshot(snap => {
+          const noms = snap.docs.map(d => String(d.data().name || "").trim()).filter(Boolean)
+            .sort((x,y) => x.localeCompare(y, "fr", {sensitivity:"base"}));
+          const date = new Date().toLocaleString("fr-FR");
+          try{ localStorage.setItem(CLE_CACHE_EQUIPIERS, JSON.stringify({noms, date})); }catch(e){}
+          appliquerEquipiers(noms, "en direct");
+          renderEmployeeList();
+        }, err => { console.warn("Lecture des équipiers de la Pointeuse impossible", err); renderEmployeeList(); });
+    }
+    renderEmployeeList();
+  });
+}catch(e){ console.warn("Liaison Pointeuse indisponible", e); }
+
+async function relierPointeuse(pwdDonne){
+  const err = document.getElementById("errPointeuse");
+  const champ = document.getElementById("pwdPointeuse");
+  const pwd = pwdDonne || (champ ? champ.value : "");
+  if(!appPointeuse) return false;
+  if(!pwd){ if(err) err.textContent = "Entrez le mot de passe"; return false; }
+  try{
+    await appPointeuse.auth().signInWithEmailAndPassword(EMAIL_ACTIVATION, pwd);
+    if(champ) champ.value = ""; if(err) err.textContent = "";
+    return true;
+  }catch(e){
+    if(!pwdDonne && err) err.textContent = e.code === "auth/too-many-requests" ? "Trop d'essais — réessayez dans quelques minutes"
+      : e.code === "auth/network-request-failed" ? "Pas de connexion internet" : "❌ Mot de passe incorrect (celui de la Pointeuse)";
+    return false;
+  }
+}
+
 function renderEmployeeList(){
   const list = document.getElementById("employeeList");
-  list.innerHTML = "";
-  if(!appConfig.employees.length){
-    list.innerHTML = '<div style="text-align:center;color:var(--text-2);font-size:13px;padding:20px">Aucun employé enregistré</div>';
-    return;
+  if(!list) return;
+  const info = document.getElementById("lienPointeuse");
+  const row = document.getElementById("rowRelierPointeuse");
+  if(info){
+    info.innerHTML = pointeuseReliee
+      ? "🔗 <b>Liste reprise de la Pointeuse</b> (" + (majPointeuse || "en direct") + ").<br>Pour ajouter ou retirer un équipier : <b>Pointeuse → Admin → Équipiers</b>. Thomas est toujours dans la liste."
+      : "⚠️ <b>Appareil pas encore relié à la Pointeuse.</b>" + (majPointeuse ? " Dernière liste reçue : " + majPointeuse + "." : "") + "<br>Tape une fois le mot de passe du compte gérant (celui de la Pointeuse) pour récupérer la liste des équipiers.";
   }
-  appConfig.employees.forEach((emp, i) => {
+  if(row) row.style.display = pointeuseReliee ? "none" : "flex";
+  list.innerHTML = "";
+  appConfig.employees.forEach(emp => {
     const div = document.createElement("div");
     div.className = "employee-item";
-    div.innerHTML = `<span class="emp-name">👤 ${emp}</span><button class="btn-del" onclick="removeEmployee(${i})" title="Supprimer">✕</button>`;
+    const nom = document.createElement("span"); nom.className = "emp-name";
+    nom.textContent = (emp === EMPLOYE_PERMANENT ? "⭐ " : "👤 ") + emp + (emp === EMPLOYE_PERMANENT ? " (permanent)" : "");
+    div.appendChild(nom);
     list.appendChild(div);
   });
-}
-
-function addEmployee(){
-  const input = document.getElementById("newEmployeeName");
-  const name = input.value.trim();
-  if(!name) return;
-  if(appConfig.employees.includes(name)){ alert("Cet employé existe déjà."); return; }
-  appConfig.employees.push(name);
-  input.value = "";
-  renderEmployeeList();
-  populateEmployeeSelects();
-}
-
-function removeEmployee(index){
-  appConfig.employees.splice(index, 1);
-  renderEmployeeList();
-  populateEmployeeSelects();
 }
 
 function selectPrinter(type){
@@ -1792,7 +1855,7 @@ function ecranActivation(visible){
         <button id="activationBtn" style="width:100%;margin-top:12px;padding:14px;border:none;border-radius:12px;background:var(--gold);color:var(--ink);font-weight:700;font-size:16px;cursor:pointer">🔓 Activer</button>
         <div id="activationErr" style="color:var(--red);font-size:13px;min-height:18px;margin-top:10px"></div>
         <button id="activationOubli" type="button" style="background:none;border:none;color:var(--faint);text-decoration:underline;font-size:13px;cursor:pointer">Mot de passe oublié ?</button>
-        <div style="font-size:11px;color:var(--muted);margin-top:14px">v.01/11/2026 18:55</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:14px">v.20/11/2026 18:45</div>
       </div>`;
     document.body.appendChild(el);
     const err = () => document.getElementById("activationErr");
@@ -1800,7 +1863,7 @@ function ecranActivation(visible){
       const pwd = document.getElementById("activationPwd").value;
       err().style.color = "var(--red)"; err().textContent = "";
       if(!pwd){ err().textContent = "Entrez le mot de passe"; return; }
-      try{ await firebase.auth().signInWithEmailAndPassword(EMAIL_ACTIVATION, pwd); document.getElementById("activationPwd").value = ""; }
+      try{ await firebase.auth().signInWithEmailAndPassword(EMAIL_ACTIVATION, pwd); relierPointeuse(pwd); document.getElementById("activationPwd").value = ""; }
       catch(e){
         console.error(e);
         err().textContent = e.code === "auth/too-many-requests" ? "Trop d'essais — réessayez dans quelques minutes"
