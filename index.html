@@ -1011,7 +1011,7 @@ a{color:var(--gold)}
     <div class="logo-icon">🐚</div>
     <div>
       <h1>La Marmite Bleue</h1>
-      <p>HACCP — Étiquettes DLC · <span style="opacity:.7">v.20/11/2026 18:45</span></p>
+      <p>HACCP — Étiquettes DLC · <span style="opacity:.7">v.13/12/2026 18:55</span></p>
     </div>
   </div>
   <div class="header-actions">
@@ -1019,6 +1019,7 @@ a{color:var(--gold)}
       📂 Importer Excel
     </label>
     <input type="file" id="excelFile" accept=".xlsx,.xls" style="display:none" onchange="importExcel()">
+    <button class="btn btn-outline" onclick="exportExcel()" title="Télécharger la liste actuelle en Excel pour la modifier puis la réimporter">📤 Exporter Excel</button>
     <button class="btn btn-navy" onclick="showAddManual()">+ Saisie manuelle</button>
     <button class="btn btn-outline" onclick="clearAll()" style="color:var(--red);border-color:var(--red)">🗑 Vider</button>
     <button class="btn btn-navy" onclick="openSettings()">⚙️ Paramètres</button>
@@ -1034,6 +1035,7 @@ a{color:var(--gold)}
       <code>Catégorie</code> <code>Produit</code> <code>Sous-produit / Saveur</code>
       <code>DLC</code> <code>Unité DLC</code> <code>Température</code> <code>Allergènes</code>
       — <strong>Unité DLC</strong> : <code>heures</code> ou <code>jours</code>
+      — Pour modifier la liste : <strong>📤 Exporter Excel</strong>, modifie le fichier, puis <strong>📂 Importer Excel</strong> et choisis « Remplacer »
     </span>
   </div>
 
@@ -1679,14 +1681,43 @@ function importExcel(){
     const wb = XLSX.read(data, {type:'array'});
     const ws = wb.Sheets[wb.SheetNames[0]];
     const json = XLSX.utils.sheet_to_json(ws);
+    document.getElementById("excelFile").value = "";
     if(json.length === 0){ alert("Fichier vide ou format incorrect."); return; }
-    allData = allData.concat(json);
+    if(!json.some(r => r["Produit"])){ alert("Colonne « Produit » introuvable : vérifie les titres des colonnes (ligne 1)."); return; }
+    if(allData.length > 0){
+      const remplacer = confirm(
+        "Tu as déjà " + allData.length + " produit(s) dans la liste.\n\n" +
+        "OK = REMPLACER la liste par ce fichier (" + json.length + " lignes) — à choisir si tu réimportes un fichier exporté puis modifié.\n\n" +
+        "Annuler = AJOUTER ces lignes à la suite de la liste actuelle."
+      );
+      allData = remplacer ? json : allData.concat(json);
+    } else {
+      allData = json;
+    }
     buildCategoryFilter();
     filterTable();
     showGrid();
     saveToFirestore();
   };
   reader.readAsArrayBuffer(file);
+}
+
+const EXPORT_COLS = ["Catégorie","Produit","Sous-produit / Saveur","DLC","Unité DLC","Température","Allergènes"];
+function exportExcel(){
+  if(!allData.length){ alert("La liste est vide : rien à exporter."); return; }
+  // Colonnes standard d'abord, puis les éventuelles colonnes en plus (ex. « Utilisé dans »)
+  const extra = [];
+  allData.forEach(r => Object.keys(r).forEach(k => {
+    if(!EXPORT_COLS.includes(k) && !extra.includes(k) && !k.startsWith("_")) extra.push(k);
+  }));
+  const cols = EXPORT_COLS.concat(extra);
+  const rows = allData.map(r => { const o = {}; cols.forEach(c => o[c] = (r[c] ?? "")); return o; });
+  const ws = XLSX.utils.json_to_sheet(rows, {header: cols});
+  ws["!cols"] = cols.map(c => ({wch: c === "Produit" || c === "Sous-produit / Saveur" || c === "Utilisé dans" ? 30 : c === "Allergènes" ? 28 : 14}));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Etiquettes");
+  const d = new Date(), p = n => String(n).padStart(2,"0");
+  XLSX.writeFile(wb, "Etiquettes_MouleSmile_" + p(d.getDate()) + "-" + p(d.getMonth()+1) + "-" + d.getFullYear() + ".xlsx", {bookSST: true});
 }
 
 function showGrid(){
@@ -1855,7 +1886,7 @@ function ecranActivation(visible){
         <button id="activationBtn" style="width:100%;margin-top:12px;padding:14px;border:none;border-radius:12px;background:var(--gold);color:var(--ink);font-weight:700;font-size:16px;cursor:pointer">🔓 Activer</button>
         <div id="activationErr" style="color:var(--red);font-size:13px;min-height:18px;margin-top:10px"></div>
         <button id="activationOubli" type="button" style="background:none;border:none;color:var(--faint);text-decoration:underline;font-size:13px;cursor:pointer">Mot de passe oublié ?</button>
-        <div style="font-size:11px;color:var(--muted);margin-top:14px">v.20/11/2026 18:45</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:14px">v.13/12/2026 18:55</div>
       </div>`;
     document.body.appendChild(el);
     const err = () => document.getElementById("activationErr");
